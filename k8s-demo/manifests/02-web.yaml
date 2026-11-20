@@ -95,7 +95,7 @@ spec:
               value: "false"
             # Parity với docker-compose.yml — thiếu thì app rơi về appsettings.json.
             - name: AllowedHosts
-              value: "uhotel.click;www.uhotel.click;dev.uhotel.click;localhost;127.0.0.1"
+              value: "uhotel.click;www.uhotel.click;dev.uhotel.click;localhost;127.0.0.1;qldpkh-web;qldpkh-web.k8s-hoteluneti.svc.cluster.local"
             # Trỏ đúng chỗ mount PVC bên dưới để key ring sống qua restart.
             - name: DP_KEY_PATH
               value: "/data/dataprotection"

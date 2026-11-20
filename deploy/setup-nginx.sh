@@ -81,6 +81,11 @@ fi
 # --- 3. viet conf --------------------------------------------------------------
 emit_proxy_location() {
   local indent="${1:-    }"
+  # Chan /metrics: Prometheus scrape trong cluster, khong duoc lo ra Internet.
+  echo "${indent}location = /metrics {"
+  echo "${indent}    return 404;"
+  echo "${indent}}"
+  echo ""
   echo "${indent}location / {"
   echo "${indent}    proxy_pass http://$PROXY_TARGET;"
   echo "${indent}    proxy_http_version 1.1;"

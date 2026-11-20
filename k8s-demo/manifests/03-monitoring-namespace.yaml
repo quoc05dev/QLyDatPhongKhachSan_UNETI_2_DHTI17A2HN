@@ -1,0 +1,8 @@
+# Namespace riêng cho monitoring. ArgoCD sync theo alphabet tên file nên
+# 03-* chạy trước 04/05/06 => namespace luôn tồn tại trước khi tạo workload.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    app.kubernetes.io/part-of: qldpkh-monitoring

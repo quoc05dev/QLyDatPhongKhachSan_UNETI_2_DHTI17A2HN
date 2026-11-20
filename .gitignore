@@ -492,3 +492,6 @@ k8s-demo/00-secret.yaml
 
 # Zalo OA token (refresh token chi dung 1 lan - chua bi mat)
 QLyDatPhongKhachSan/Data/zalo-token.json
+
+# Grafana admin password (tao tu 00-grafana-secret.yaml.example)
+k8s-demo/00-grafana-secret.yaml

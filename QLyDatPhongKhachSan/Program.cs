@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Prometheus;
 using QLyDatPhongKhachSan.Data;
 using QLyDatPhongKhachSan.Helpers;
 using QLyDatPhongKhachSan.HealthChecks;
@@ -186,6 +187,10 @@ app.Use(async (context, next) =>
 // HTTPS redirect: nginx terminate SSL va truyen X-Forwarded-Proto: https vao container.
 // ForwardedHeadersOptions (mục 1e) chỉ xử lý header từ proxy đã cấu hình.
 app.UseHttpsRedirection();
+
+// Metrics Prometheus: dat truoc UseRouting de dem ca request 404.
+app.UseHttpMetrics();
+
 app.UseStaticFiles();
 
 app.UseRouting();
@@ -205,6 +210,10 @@ app.MapHealthChecks("/health");
 // Liveness cho Kubernetes: KHÔNG kiểm tra database.
 // Dùng /health (có kiểm tra DB) làm liveness sẽ restart pod vô ích khi DB chạm.
 app.MapGet("/health/live", () => Results.Ok("Alive"));
+
+// Scrape Prometheus. Chi duoc goi noi bo (Prometheus cung cluster); nginx host
+// phai chan location /metrics de khong lo ra Internet.
+app.MapMetrics("/metrics");
 
 app.Run();
 

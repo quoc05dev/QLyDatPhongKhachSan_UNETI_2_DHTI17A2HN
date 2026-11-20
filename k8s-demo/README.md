@@ -2,8 +2,13 @@
 
 > Cấu trúc thư mục `k8s-demo/`:
 > - `00-secret.yaml` (gitignored, tạo từ `00-secret.yaml.example`) — password SA + connection string, KHÔNG commit
+> - `00-grafana-secret.yaml` (gitignored, tạo từ `00-grafana-secret.yaml.example`) — password admin Grafana, KHÔNG commit
 > - `manifests/01-mssql.yaml` — Namespace + headless Service + StatefulSet SQL Server (PVC 10Gi)
 > - `manifests/02-web.yaml` — PVC DataProtection + Deployment + Service **NodePort 30444** (Ingress ĐÃ GỠ — host nginx 80/443 proxy thẳng vào NodePort)
+> - `manifests/03-monitoring-namespace.yaml` — Namespace `monitoring`
+> - `manifests/04-prometheus.yaml` — Prometheus (PVC 5Gi, retention 15d, ClusterIP 9090)
+> - `manifests/05-exporters.yaml` — node-exporter (DaemonSet) + kube-state-metrics (+ RBAC)
+> - `manifests/06-grafana.yaml` — Grafana (PVC 1Gi, dashboard provision, **NodePort 30300**)
 > - `optional/03-cert-manager.yaml` — ClusterIssuer + Certificate Let's Encrypt (chỉ áp trên VPS đã cài cert-manager)
 > - `argocd-app.yaml` — Application ArgoCD (apply thủ công 1 lần, sau đó GitOps tự chạy)
 
@@ -252,6 +257,113 @@ Trong UI: click `qldpkh-demo` → tab `Sync Status` để xem tree của resourc
 
 ---
 
+## PHẦN D - MONITORING (Prometheus + Grafana)
+
+### D0. Kiến trúc
+
+```
+Prometheus (ns monitoring, ClusterIP 9090)
+  ├── scrape qldpkh-web.k8s-hoteluneti.svc.cluster.local:8080/metrics
+  ├── scrape node-exporter.monitoring:9100          (CPU/RAM/disk node)
+  ├── scrape kube-state-metrics.monitoring:8080     (pod/deploy/PVC)
+  └── scrape chính nó (localhost:9090)
+
+Grafana (ns monitoring, NodePort 30300)
+  └── datasource "Prometheus" + dashboard "QLyDatPhong - ASP.NET Core" (tự provision)
+```
+
+App xuất `/metrics` bằng `prometheus-net` (xem `Program.cs`: `UseHttpMetrics` + `MapMetrics`).
+Các metric chính: `http_requests_received_total`, `http_request_duration_seconds_bucket`,
+`http_requests_in_progress`, `process_cpu_seconds_total`, `process_working_set_bytes`,
+`system_runtime_*`, metric EF Core.
+
+> `AllowedHosts` của web đã bổ sung `qldpkh-web` + FQDN Service. Thiếu 2 host này,
+> HostFiltering trả **400** và target Prometheus luôn DOWN.
+
+### D1. Deploy
+
+```bash
+# 1. Push manifests lên main -> ArgoCD tự sync (namespace monitoring + Prometheus + exporters + Grafana)
+git add k8s-demo/manifests/03-monitoring-namespace.yaml \
+        k8s-demo/manifests/04-prometheus.yaml \
+        k8s-demo/manifests/05-exporters.yaml \
+        k8s-demo/manifests/06-grafana.yaml
+git commit -m "feat(monitoring): Prometheus + Grafana + node/kube-state exporters"
+git push
+
+# 2. Grafana cần Secret (không commit). Tạo file từ example rồi đổi mật khẩu mạnh:
+cp k8s-demo/00-grafana-secret.yaml.example k8s-demo/00-grafana-secret.yaml
+# sửa admin-password trong file, rồi:
+kubectl apply -f k8s-demo/00-grafana-secret.yaml
+
+# 3. Kiểm tra
+kubectl -n monitoring get pods
+kubectl -n monitoring get pvc
+```
+
+Pod Grafana có thể đứng `CreateContainerConfigError` vài giây trước khi Secret được
+apply — kubelet tự thử lại, không cần restart.
+
+### D2. Kiểm tra Prometheus
+
+```bash
+kubectl -n monitoring port-forward svc/prometheus 9090:9090
+# Mở http://localhost:9090/targets -> cả 4 job phải UP
+# Thử query: rate(http_requests_received_total{job="qldpkh-web"}[1m])
+```
+
+### D3. Truy cập Grafana
+
+- URL: `http://<IP-VPS>:30300`
+- User: `admin` — mật khẩu: trong `00-grafana-secret.yaml`
+- Dashboard `QLyDatPhong - ASP.NET Core` nằm trong folder `QLyDatPhong` (tự có sau khi sync).
+- Muốn thêm dashboard hạ tầng: **Dashboards → New → Import** → nhập ID
+  `1860` (Node Exporter Full) hoặc `15759` (Kubernetes views). Dashboard import tay
+  được lưu trong PVC nên không mất khi restart.
+
+**Firewall (bắt buộc — NodePort là HTTP thô, không qua Cloudflare/TLS):**
+
+```bash
+# chỉ mở cho IP tin cậy, KHÔNG mở 0.0.0.0/0
+sudo ufw allow from <IP-CUA-BAN> to any port 30300 proto tcp
+# hoặc dùng SSH tunnel thay vì mở port:
+ssh -L 30300:127.0.0.1:30300 <user>@<IP-VPS>
+```
+
+### D4. Bảo mật
+
+- `/metrics` đã bị chặn ở nginx host (`location = /metrics { return 404; }` trong
+  `deploy/setup-nginx.sh`) — Prometheus scrape nội bộ nên không ảnh hưởng.
+  **Phải chạy lại `sudo bash deploy/setup-nginx.sh` trên VPS** để block có hiệu lực.
+- Prometheus chỉ `ClusterIP`, không public. Chỉ Grafana mở NodePort + firewall.
+- Grafana: tắt đăng ký (`GF_USERS_ALLOW_SIGN_UP=false`), tắt anonymous.
+- Không commit `00-grafana-secret.yaml` (đã có trong `.gitignore`).
+
+### D5. Rollback / dọn dẹp
+
+`prune=false` nên ArgoCD **không tự xóa**; phải xóa tay theo thứ tự ngược:
+
+```bash
+kubectl delete -f k8s-demo/manifests/06-grafana.yaml
+kubectl delete -f k8s-demo/manifests/05-exporters.yaml
+kubectl delete -f k8s-demo/manifests/04-prometheus.yaml
+kubectl delete -f k8s-demo/manifests/03-monitoring-namespace.yaml
+```
+
+Lưu ý: xóa PVC (`prometheus-data`, `grafana-data`) mới mất dữ liệu lịch sử.
+
+### D6. Đo tải cục bộ (lấy số liệu PSO)
+
+Không cần Prometheus/Grafana để lấy số liệu: chạy app local rồi dùng
+`do-luong/Do-Luong.ps1` (quét nhiều mức concurrency, ghi CSV theo từng giây:
+rps, avg/p95 latency, CPU, RAM, threads).
+
+```powershell
+pwsh -File do-luong/Do-Luong.ps1 -Url http://localhost:5045/ -Levels 1,5,10,20,50 -Rounds 30
+```
+
+---
+
 ## Các lỗi thường gặp
 
 | Triệu chứng | Nguyên nhân | Cách xử lý |
@@ -265,6 +377,10 @@ Trong UI: click `qldpkh-demo` → tab `Sync Status` để xem tree của resourc
 | Browser mở https nhưng "certificate invalid" | Cert chưa cấp hoặc cert-manager chưa cài | `kubectl get certificate -A`, cài lại cert-manager |
 | ArgoCD app `OutOfSync` sau khi kubectl tay | Có người sửa cluster ngoài Git | Đúng logic với `selfHeal=true`, sẽ tự đồng bộ về Git trong vài giây |
 | ArgoCD `ComparisonError Unknown apiVersion cert-manager.io/v1` | Application trỏ nhầm path (đã gồm `optional/03-cert-manager.yaml`) | Path phải là `k8s-demo/manifests`, cert-manager apply tay riêng |
+| Prometheus target `qldpkh-web` DOWN, HTTP **400** | Thiếu FQDN Service trong `AllowedHosts` | Thêm `qldpkh-web.k8s-hoteluneti.svc.cluster.local` (đã có trong `02-web.yaml`) rồi rollout restart web |
+| Grafana `CreateContainerConfigError` | Chưa apply Secret `grafana-admin` | `kubectl apply -f k8s-demo/00-grafana-secret.yaml` (kubelet tự thử lại) |
+| Prometheus `CrashLoopBackOff` + log `permission denied` | PVC local-path không ghi được | Kiểm tra `fsGroup: 65534` và quyền thư mục PV; xóa PVC để provision lại |
+| Grafana không thấy dashboard | ConfigMap dashboard lỗi JSON | `kubectl -n monitoring logs deploy/grafana | grep -i provision` |
 
 ---
 
