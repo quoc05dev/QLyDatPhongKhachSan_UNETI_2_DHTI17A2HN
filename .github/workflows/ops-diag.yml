@@ -1,0 +1,40 @@
+name: Ops Diag (read-only)
+
+# Chay tay: gh workflow run ops-diag.yml --ref monitoring
+# Chi doc trang thai server, khong sua gi.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    name: Chan doan nginx + k8s
+    runs-on: ubuntu-latest
+    steps:
+      - name: SSH -> doc trang thai
+        uses: appleboy/ssh-action@v1
+        with:
+          host:     ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key:      ${{ secrets.DEPLOY_SSH_KEY }}
+          port:     ${{ secrets.DEPLOY_PORT || 22 }}
+          command_timeout: 3m
+          script: |
+            set +e
+            echo "===== HOST ====="; hostname; date; uptime
+            echo "===== NGINX STATUS ====="; systemctl is-active nginx
+            echo "===== NGINX TEST ====="; nginx -t 2>&1 | tail -3
+            echo "===== SITES ENABLED ====="; ls -la /etc/nginx/sites-enabled/
+            echo "===== LISTEN/SERVER_NAME ====="; nginx -T 2>/dev/null | grep -nE "server_name|listen |proxy_pass|default_server" | head -80
+            echo "===== ERROR LOG (30) ====="; tail -30 /var/log/nginx/error.log
+            echo "===== ACCESS LOG (10) ====="; tail -10 /var/log/nginx/access.log
+            echo "===== UPSTREAM 30444 ====="; curl -s -o /dev/null -w "code=%{http_code} time=%{time_total}\n" http://127.0.0.1:30444/health
+            echo "===== K8S PODS ====="; kubectl -n k8s-hoteluneti get pods -o wide
+            echo "===== K8S SVC/ENDPOINTS ====="; kubectl -n k8s-hoteluneti get svc,endpoints
+            echo "===== K8S DEPLOY ====="; kubectl -n k8s-hoteluneti get deploy
+            echo "===== K8S EVENTS (10) ====="; kubectl -n k8s-hoteluneti get events --sort-by=.lastTimestamp | tail -10
+            echo "===== UFW ====="; ufw status | head -25
+            echo "===== SSHD ====="; ss -tlnp 2>/dev/null | grep -i ssh
+            echo "===== DISK/MEM ====="; df -h / | tail -1; free -m | head -2
